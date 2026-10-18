@@ -28,6 +28,15 @@ class Finding:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    @property
+    def at_stake(self) -> float:
+        """What this finding is worth a month: its cost now, or a charge that is coming.
+
+        A warning about a future charge costs nothing today but carries the projected amount
+        in `details["projected_monthly"]`; filtering and ranking by size use this value.
+        """
+        return max(self.monthly_cost, float(self.details.get("projected_monthly") or 0))
+
 
 @dataclass(frozen=True)
 class ScanContext:

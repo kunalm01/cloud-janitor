@@ -217,6 +217,7 @@ def main() -> None:
         checks = [c for c in CHECKS if c not in SKIPPED_CHECKS]
         result = scan(session, REGIONS, checks, base)
         result.findings = only_demo_snapshots(result.findings, session)
+        result.min_cost = 5.0  # the CLI default
 
     console = Console(
         record=True, width=132, force_terminal=True, color_system="truecolor", highlight=False

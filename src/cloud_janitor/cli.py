@@ -142,6 +142,15 @@ def _list_checks(ctx: click.Context, _param: click.Parameter, value: bool) -> No
     help="Flag S3 multipart uploads started more than this long ago.",
 )
 @click.option(
+    "--min-cost",
+    default=5.0,
+    type=click.FloatRange(min=0),
+    show_default=True,
+    metavar="USD",
+    help="List only findings worth at least this much a month. Smaller ones still count in "
+    "the totals. Use 0 to list everything.",
+)
+@click.option(
     "--fail-over",
     type=click.FloatRange(min=0),
     metavar="USD",
@@ -168,6 +177,7 @@ def main(
     stopped_days,
     idle_days,
     upload_age,
+    min_cost,
     fail_over,
 ):
     """Find AWS resources you are paying for but not using.
@@ -202,6 +212,7 @@ def main(
         with err.status(f"Starting scan of {len(target_regions)} region(s)...") as status:
             progress = ScanProgress(status, target_regions, check_ids)
             result = scan(session, target_regions, check_ids, base, on_progress=progress)
+        result.min_cost = min_cost
     except NoCredentialsError:
         err.print("[red]No AWS credentials found.[/] Run `aws configure` or set AWS_PROFILE.")
         sys.exit(2)

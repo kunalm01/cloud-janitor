@@ -55,7 +55,7 @@ def _run(*args):
 
 
 def test_cli_json_output(aws, waste):
-    result = _run("--format", "json")
+    result = _run("--format", "json", "--min-cost", "0")
 
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
@@ -64,8 +64,8 @@ def test_cli_json_output(aws, waste):
 
 
 def test_cli_csv_and_markdown(aws, waste):
-    csv_out = _run("--format", "csv").output
-    md_out = _run("--format", "markdown").output
+    csv_out = _run("--format", "csv", "--min-cost", "0").output
+    md_out = _run("--format", "markdown", "--min-cost", "0").output
 
     assert csv_out.splitlines()[0].startswith("check,resource_type,resource_id")
     assert len(csv_out.strip().splitlines()) == 3
@@ -87,7 +87,7 @@ def test_cli_fail_over_sets_exit_code(aws, waste):
 
 
 def test_cli_check_and_exclude_filters(aws, waste):
-    only_eip = json.loads(_run("-c", "eip-unassociated", "-f", "json").output)
+    only_eip = json.loads(_run("-c", "eip-unassociated", "-f", "json", "--min-cost", "0").output)
     no_eip = json.loads(_run("--exclude", "eip-unassociated", "-f", "json").output)
 
     assert {f["check"] for f in only_eip["findings"]} == {"eip-unassociated"}
@@ -274,3 +274,93 @@ def test_progress_line_with_one_finding_uses_singular():
 
     assert "1 finding so far" in status.text
     assert "0 regions left" in status.text
+
+
+def test_default_min_cost_hides_small_findings_but_keeps_them_in_totals(aws, waste):
+    payload = json.loads(_run("-f", "json").output)
+
+    assert [f["check"] for f in payload["findings"]] == ["ebs-unattached"]
+    assert payload["hidden"] == {"count": 1, "monthly_cost": 3.65}
+    assert payload["total_monthly_cost"] == 13.65
+    assert payload["settings"]["min_cost"] == 5.0
+
+
+def test_table_lists_only_big_findings_and_says_what_it_hid(aws, waste):
+    output = _run().output
+
+    assert "$13.65 a month" in output
+    assert "Unused Elastic IPs" in output  # still in the cost breakdown
+    assert "eipalloc-" not in output  # but not listed as a finding
+    assert "1 smaller finding under $5.00/mo not listed, worth $3.65/mo together" in output
+    assert "--min-cost 0" in output
+
+
+def test_min_cost_zero_lists_everything(aws, waste):
+    output = _run("--min-cost", "0").output
+
+    assert "eipalloc-" in output
+    assert "smaller finding" not in output
+
+
+def test_min_cost_above_every_finding_says_so(aws, waste):
+    output = _run("--min-cost", "100").output
+
+    assert "None worth $100.00/mo or more." in output
+    assert "2 smaller findings under $100.00/mo not listed, worth $13.65/mo" in output
+
+
+def test_markdown_and_csv_respect_min_cost(aws, waste):
+    md_out = _run("-f", "markdown").output
+    csv_out = _run("-f", "csv").output
+
+    assert "eipalloc-" not in md_out
+    assert "1 smaller finding under $5.00/mo not listed" in md_out
+    assert len(csv_out.strip().splitlines()) == 2
+
+
+def test_fail_over_counts_hidden_findings(aws, waste):
+    assert _run("--fail-over", "12", "-f", "json").exit_code == 1
+
+
+def test_upcoming_charge_is_kept_by_its_projected_amount():
+    from cloud_janitor.models import Finding
+    from cloud_janitor.scanner import ScanResult
+
+    warning = Finding(
+        check="rds-extended-support",
+        resource_type="RDS instance",
+        resource_id="orders-db",
+        region=REGION,
+        monthly_cost=0.0,
+        reason="leaves standard support soon",
+        action="Upgrade",
+        details={"projected_monthly": 146.0},
+    )
+    result = ScanResult(findings=[warning], min_cost=5.0)
+
+    assert result.shown == [warning]
+    assert warning.at_stake == 146.0
+
+
+def test_upcoming_charge_shows_under_its_zero_cost(aws, monkeypatch):
+    from cloud_janitor.models import Finding
+
+    def warning(_clients, ctx):
+        return [
+            Finding(
+                check="rds-extended-support",
+                resource_type="RDS instance",
+                resource_id="orders-db",
+                region=ctx.region,
+                monthly_cost=0.0,
+                reason="leaves standard support soon",
+                action="Upgrade",
+                details={"projected_monthly": 146.0},
+            )
+        ]
+
+    monkeypatch.setitem(checks.CHECKS, "rds-extended-support", warning)
+    output = _run("-c", "rds-extended-support").output
+
+    assert "orders-db" in output
+    assert "$146.00 soon" in output

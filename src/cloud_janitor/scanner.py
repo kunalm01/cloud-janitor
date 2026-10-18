@@ -30,10 +30,23 @@ class ScanResult:
     regions: list[str] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
     context: ScanContext | None = None
+    # Findings worth less than this a month are counted in totals but not listed.
+    min_cost: float = 0.0
 
     @property
     def total_monthly(self) -> float:
+        """Estimated monthly cost of every finding, listed or not."""
         return round(sum(f.monthly_cost for f in self.findings), 2)
+
+    @property
+    def shown(self) -> list[Finding]:
+        """Findings worth at least `min_cost` a month, in cost order."""
+        return [f for f in self.findings if f.at_stake >= self.min_cost]
+
+    @property
+    def hidden(self) -> list[Finding]:
+        """Findings below `min_cost`, left out of listings to keep the focus on big savings."""
+        return [f for f in self.findings if f.at_stake < self.min_cost]
 
 
 # Called as `on_progress(region, check_id, findings)`: once when a check starts, with
@@ -82,8 +95,9 @@ def scan(
     """Run `check_ids` in every region in parallel and merge the results.
 
     A failing check is recorded as a `ScanError` and the rest of the scan continues, so one
-    missing permission never hides every other finding. Findings come back sorted by cost,
-    highest first. Pass `on_progress` to follow the scan check by check.
+    missing permission never hides every other finding. Findings come back sorted by what
+    they are worth (`Finding.at_stake`), highest first. Pass `on_progress` to follow the scan
+    check by check.
     """
     regions = list(regions)
     merged = ScanResult(regions=regions, checks=list(check_ids), context=base)
@@ -96,5 +110,5 @@ def scan(
             part = future.result()
             merged.findings.extend(part.findings)
             merged.errors.extend(part.errors)
-    merged.findings.sort(key=lambda f: (-f.monthly_cost, f.region, f.resource_id))
+    merged.findings.sort(key=lambda f: (-f.at_stake, f.region, f.resource_id))
     return merged

@@ -88,9 +88,22 @@ def _settings(result: ScanResult) -> dict:
         "snapshot_age_days": ctx.snapshot_age_days,
         "stopped_days": ctx.stopped_days,
         "upload_age_days": ctx.upload_age_days,
+        "min_cost": result.min_cost,
         "regions": result.regions,
         "checks": result.checks,
     }
+
+
+def hidden_note(result: ScanResult) -> str:
+    """One line on findings left out by --min-cost, or an empty string if none were."""
+    hidden = result.hidden
+    if not hidden:
+        return ""
+    cost = sum(f.monthly_cost for f in hidden)
+    return (
+        f"{_plural(len(hidden), 'smaller finding')} under {_money(result.min_cost)}/mo "
+        f"not listed, worth {_money(cost)}/mo together. Show them with --min-cost 0."
+    )
 
 
 def _resource_cell(f: Finding) -> Text:
@@ -124,6 +137,14 @@ def _breakdown(result: ScanResult) -> Table:
     return grid
 
 
+def _cost_cell(f: Finding) -> Text:
+    """The monthly cost, plus the coming charge underneath when one is projected."""
+    cell = Text(_money(f.monthly_cost), style=_cost_style(f.monthly_cost))
+    if f.at_stake > f.monthly_cost:
+        cell.append(f"\n{_money(f.at_stake)} soon", style="yellow")
+    return cell
+
+
 def _findings(result: ScanResult) -> Table:
     table = Table(
         box=box.SIMPLE_HEAD,
@@ -137,9 +158,9 @@ def _findings(result: ScanResult) -> Table:
     table.add_column("Region", style="dim", no_wrap=True)
     table.add_column("Why it was flagged", ratio=3)
     table.add_column("What to do", style="green", ratio=2)
-    for f in result.findings:
+    for f in result.shown:
         table.add_row(
-            Text(_money(f.monthly_cost), style=_cost_style(f.monthly_cost)),
+            _cost_cell(f),
             _resource_cell(f),
             f.region,
             f.reason,
@@ -174,9 +195,17 @@ def render_table(result: ScanResult, console: Console) -> None:
         console.print(Rule("Where it goes", align="left", style="dim"))
         console.print(_breakdown(result))
         console.print()
-        console.print(Rule("Findings, most expensive first", align="left", style="dim"))
-        console.print(_findings(result))
+        title = "Findings, most expensive first"
+        if result.min_cost:
+            title += f", {_money(result.min_cost)}/mo and up"
+        console.print(Rule(title, align="left", style="dim"))
+        if result.shown:
+            console.print(_findings(result))
+        else:
+            console.print(f"[dim]None worth {_money(result.min_cost)}/mo or more.[/]")
         console.print()
+        if result.hidden:
+            console.print(f"[dim]{hidden_note(result)}[/]")
         console.print(
             "[dim]Export with --format markdown|csv|json. Fail a CI job with --fail-over <usd>.[/]"
         )
@@ -194,7 +223,11 @@ def render_json(result: ScanResult) -> str:
         {
             "total_monthly_cost": result.total_monthly,
             "settings": _settings(result),
-            "findings": [f.to_dict() for f in result.findings],
+            "findings": [f.to_dict() for f in result.shown],
+            "hidden": {
+                "count": len(result.hidden),
+                "monthly_cost": round(sum(f.monthly_cost for f in result.hidden), 2),
+            },
             "errors": [vars(e) for e in result.errors],
         },
         indent=2,
@@ -206,7 +239,7 @@ def render_csv(result: ScanResult) -> str:
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=CSV_FIELDS, extrasaction="ignore")
     writer.writeheader()
-    for f in result.findings:
+    for f in result.shown:
         writer.writerow(f.to_dict())
     return buffer.getvalue()
 
@@ -222,17 +255,19 @@ def render_markdown(result: ScanResult) -> str:
     ]
     if result.context is not None:
         lines += [f"_{thresholds(result)}_", ""]
-    if result.findings:
+    if result.shown:
         lines += [
             "| $/month | Type | Resource | Region | Why | Action |",
             "|---:|---|---|---|---|---|",
         ]
-        for f in result.findings:
+        for f in result.shown:
             resource = f"`{f.resource_id}`" + (f" ({f.name})" if f.name else "")
             lines.append(
                 f"| {_money(f.monthly_cost)} | {f.resource_type} | {resource} | {f.region} "
                 f"| {f.reason} | {f.action} |"
             )
+    if result.hidden:
+        lines += ["", f"_{hidden_note(result)}_"]
     if result.errors:
         lines += ["", "### Skipped checks", ""]
         lines += [f"- `{e.check}` in {e.region}: {e.message}" for e in result.errors]

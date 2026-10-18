@@ -83,6 +83,8 @@ cloud-janitor --list-checks
 | `--stopped-days` | 30 | How long an EC2 instance must be stopped |
 | `--upload-age` | 7 | Age at which an unfinished S3 upload is flagged |
 
+**Focus on big savings.** `--min-cost` (default $5) lists only findings worth at least that much a month. Smaller ones still count in the totals and the breakdown, and one line says how many were left out and what they add up to. Use `--min-cost 0` to list everything or `--min-cost 25` for just the big items.
+
 **Reports.** Pass `--format` with `table` (the default), `json`, `csv` or `markdown`. Add `-o report.md` to write the report to a file.
 
 **In CI.** `--fail-over 100` exits with code 1 once estimated waste passes $100 a month. Run it weekly and post the Markdown report to an issue:
@@ -108,7 +110,7 @@ Each check is a short function in [`checks/`](src/cloud_janitor/checks) that pag
 git clone https://github.com/kunalm01/cloud-janitor && cd cloud-janitor
 python -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
-pytest                    # 145 tests against moto and stubbed AWS responses
+pytest                    # 153 tests against moto and stubbed AWS responses
 ruff check . && ruff format --check .
 python scripts/demo.py    # rebuild docs/demo.svg
 ```
