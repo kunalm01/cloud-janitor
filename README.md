@@ -23,9 +23,9 @@ cloud-janitor lists every one of those resources in a single command, ranked by 
 
 ## On a real account
 
-<img src="docs/real-scan.png" alt="cloud-janitor output from a real AWS account across 17 regions, with resource names and IDs redacted" width="100%">
+<img src="docs/real-scan.png" alt="cloud-janitor output from a real AWS account: $207 a month across 45 findings in 17 regions, listing the 7 worth $15 a month or more, with resource names and IDs redacted" width="100%">
 
-<sub>17 regions, 6 findings, $89 a month. Names, IDs, IPs and the account number are redacted.</sub>
+<sub><code>-d 30 --min-cost 15</code> on a real account: 45 findings across 17 regions, the 7 biggest listed. Names, IDs and the account number are redacted.</sub>
 
 ## What it catches
 
