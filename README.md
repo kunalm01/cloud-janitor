@@ -42,7 +42,17 @@ pipx install git+https://github.com/kunalm01/cloud-janitor
 cloud-janitor --profile my-account --all-regions
 ```
 
-It picks up your usual AWS credentials (profiles, SSO, env vars, instance roles). It **only calls `Describe*` and `GetMetricStatistics`**, so nothing gets changed or deleted. [`iam-policy.json`](iam-policy.json) lists the exact permissions. The AWS managed `ReadOnlyAccess` policy also covers them.
+It picks up your usual AWS credentials (profiles, SSO, env vars, instance roles).
+
+## Read-only, enforced
+
+cloud-janitor never changes your account, and you don't have to take that on trust.
+
+- **Nine operations, no more.** Every AWS client carries a guard that blocks any call outside a fixed allowlist of `Describe*` operations and `GetMetricStatistics`. A blocked call stops before the request is signed, so nothing reaches AWS.
+- **Tested both ways.** The test suite tries deletes, terminations, releases and metric writes and checks that each one is blocked. It also records every call a full scan makes and checks it matches the allowlist exactly.
+- **Least privilege.** [`iam-policy.json`](iam-policy.json) grants those nine actions and nothing else, and a test keeps it in step with the code. The AWS managed `ReadOnlyAccess` policy works too.
+
+The only file it ever writes is the report you ask for with `-o`.
 
 ## Usage
 
@@ -63,7 +73,7 @@ cloud-janitor --list-checks
 - run: cloud-janitor --all-regions --format markdown -o waste.md --fail-over 100
 ```
 
-A missing permission never stops the scan. The affected check is skipped for that region, and the report says so.
+A missing permission never stops the scan. The affected check is skipped for that region, and the report says so. If every check fails, for example because credentials expired, it exits with code 2 instead of reporting a clean account.
 
 ## How it works
 
@@ -77,7 +87,7 @@ Costs come from a table of us-east-1 on-demand prices in [`pricing.py`](src/clou
 git clone https://github.com/kunalm01/cloud-janitor && cd cloud-janitor
 python -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
-pytest                    # 42 tests against moto, no AWS account needed
+pytest                    # 63 tests against moto, no AWS account needed
 ruff check . && ruff format --check .
 python scripts/demo.py    # rebuild docs/demo.svg
 ```

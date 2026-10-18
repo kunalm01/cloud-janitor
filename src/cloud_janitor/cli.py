@@ -63,24 +63,27 @@ def _list_checks(ctx: click.Context, _param: click.Parameter, value: bool) -> No
 @click.option(
     "--snapshot-age",
     default=180,
+    type=click.IntRange(min=0),
     show_default=True,
     help="Minimum age in days for a snapshot to be flagged.",
 )
 @click.option(
     "--stopped-days",
     default=30,
+    type=click.IntRange(min=0),
     show_default=True,
     help="Minimum days stopped for an instance to be flagged.",
 )
 @click.option(
     "--idle-days",
     default=7,
+    type=click.IntRange(min=1),
     show_default=True,
     help="Days of zero traffic before a NAT gateway or load balancer is flagged.",
 )
 @click.option(
     "--fail-over",
-    type=float,
+    type=click.FloatRange(min=0),
     metavar="USD",
     help="Exit with code 1 if estimated monthly waste is above this amount.",
 )
@@ -117,6 +120,8 @@ def main(
 
     try:
         session = boto3.session.Session(profile_name=profile)
+        if session.get_credentials() is None:
+            raise NoCredentialsError()
         if all_regions:
             target_regions = enabled_regions(session)
         elif regions:
@@ -147,8 +152,15 @@ def main(
         err.print(f"[red]AWS error:[/] {exc}")
         sys.exit(2)
 
+    if result.errors and len(result.errors) == len(target_regions) * len(check_ids):
+        err.print("[red]Every check failed, so there is nothing to report.[/]")
+        for scan_error in result.errors[:5]:
+            err.print(f"  {scan_error.check} in {scan_error.region}: {scan_error.message}")
+        err.print("Check your credentials, region names, and permissions (see iam-policy.json).")
+        sys.exit(2)
+
     if fmt == "table":
-        console = Console(file=output, highlight=False)
+        console = Console(file=output, highlight=False, width=140 if output else None)
         report.render_table(result, console)
     else:
         renderer = {

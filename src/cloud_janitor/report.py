@@ -132,7 +132,9 @@ def render_table(result: ScanResult, console: Console) -> None:
     console.print(f"[bold]cloud-janitor[/]  [dim]{scope}[/]")
     console.print()
 
-    if not result.findings:
+    if not result.findings and result.errors:
+        console.print("[bold]No findings[/] in the checks that ran. Some checks were skipped.")
+    elif not result.findings:
         console.print("[bold green]✓ Nothing to clean up.[/] No idle or orphaned resources found.")
     else:
         console.print(

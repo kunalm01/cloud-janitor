@@ -114,3 +114,75 @@ def test_cli_list_checks():
 
     assert result.exit_code == 0
     assert all(check in result.output for check in checks.CHECKS)
+
+
+def test_cli_all_regions_scans_every_enabled_region(aws):
+    result = CliRunner().invoke(main, ["--all-regions", "-c", "eip-unassociated", "-f", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["findings"] == []
+
+
+def test_cli_writes_report_to_file(aws, waste, tmp_path):
+    out = tmp_path / "report.md"
+
+    result = _run("-f", "markdown", "-o", str(out))
+
+    assert result.exit_code == 0
+    assert "$13.65/month" in out.read_text()
+
+
+def test_cli_without_credentials_exits_with_a_clear_message(monkeypatch, tmp_path):
+    for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "none"))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "none"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+    result = _run()
+
+    assert result.exit_code == 2
+    assert "No AWS credentials found" in result.output
+
+
+def test_cli_without_region_asks_for_one(aws, monkeypatch, tmp_path):
+    monkeypatch.delenv("AWS_DEFAULT_REGION")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "none"))
+
+    result = CliRunner().invoke(main, [])
+
+    assert result.exit_code == 2
+    assert "No region configured" in result.output
+
+
+def test_cli_fails_when_every_check_fails(aws, monkeypatch):
+    def denied(_clients, _ctx):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "Describe")
+
+    for check_id in checks.CHECKS:
+        monkeypatch.setitem(checks.CHECKS, check_id, denied)
+
+    result = _run()
+
+    assert result.exit_code == 2
+    assert "Every check failed" in result.output
+    assert "Nothing to clean up" not in result.output
+
+
+def test_cli_partial_failure_does_not_claim_a_clean_account(aws, monkeypatch):
+    def denied(_clients, _ctx):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "Describe")
+
+    monkeypatch.setitem(checks.CHECKS, "nat-idle", denied)
+
+    result = _run()
+
+    assert result.exit_code == 0
+    assert "Nothing to clean up" not in result.output
+    assert "Some checks were skipped" in result.output
+    assert "nat-idle" in result.output
+
+
+@pytest.mark.parametrize("args", [["--idle-days", "0"], ["--fail-over", "-1"]])
+def test_cli_rejects_invalid_thresholds(aws, args):
+    assert _run(*args).exit_code == 2
