@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+import threading
+from typing import Any
 
 import boto3
 import click
@@ -11,11 +13,56 @@ from rich.console import Console
 
 from cloud_janitor import __version__, report
 from cloud_janitor.aws import enabled_regions
-from cloud_janitor.checks import CHECKS, DESCRIPTIONS
+from cloud_janitor.checks import CHECKS, DESCRIPTIONS, LABELS
 from cloud_janitor.models import ScanContext
 from cloud_janitor.scanner import scan
 
 FORMATS = ["table", "json", "csv", "markdown"]
+
+
+class ScanProgress:
+    """Live status line: which check is running, where, and how far the scan has got.
+
+    Pass an instance to `scan(on_progress=...)`. It is called from worker threads, so updates
+    are serialised with a lock. `status` is anything with an `update(text)` method, such as a
+    rich Status.
+    """
+
+    BAR_WIDTH = 12
+
+    def __init__(self, status: Any, regions: list[str], check_ids: list[str]) -> None:
+        self.status = status
+        self.total = len(regions) * len(check_ids)
+        self.done = 0
+        self.found = 0
+        self.current = (regions[0], check_ids[0]) if regions and check_ids else ("", "")
+        self._left = {region: len(check_ids) for region in regions}
+        self._lock = threading.Lock()
+
+    def __call__(self, region: str, check_id: str, findings: int | None) -> None:
+        with self._lock:
+            if findings is None:
+                self.current = (region, check_id)
+            else:
+                self.done += 1
+                self.found += findings
+                self._left[region] -= 1
+            self.status.update(self.text())
+
+    @property
+    def regions_left(self) -> int:
+        return sum(1 for left in self._left.values() if left)
+
+    def text(self) -> str:
+        region, check_id = self.current
+        filled = round(self.BAR_WIDTH * self.done / self.total) if self.total else 0
+        bar = "━" * filled + "[dim]" + "━" * (self.BAR_WIDTH - filled) + "[/]"
+        regions = f"{self.regions_left} region{'' if self.regions_left == 1 else 's'} left"
+        findings = f"{self.found} finding{'' if self.found == 1 else 's'} so far"
+        return (
+            f"[bold]{LABELS.get(check_id, check_id)}[/] in [cyan]{region}[/]  "
+            f"[red]{bar}[/] {self.done}/{self.total}  [dim]{regions} · {findings}[/]"
+        )
 
 
 def _list_checks(ctx: click.Context, _param: click.Parameter, value: bool) -> None:
@@ -152,14 +199,9 @@ def main(
             idle_days=idle_days,
             upload_age_days=upload_age,
         )
-        with err.status(f"Scanning {len(target_regions)} region(s)...") as status:
-            remaining = set(target_regions)
-
-            def done(region: str) -> None:
-                remaining.discard(region)
-                status.update(f"Scanning... {len(remaining)} region(s) left")
-
-            result = scan(session, target_regions, check_ids, base, on_region_done=done)
+        with err.status(f"Starting scan of {len(target_regions)} region(s)...") as status:
+            progress = ScanProgress(status, target_regions, check_ids)
+            result = scan(session, target_regions, check_ids, base, on_progress=progress)
     except NoCredentialsError:
         err.print("[red]No AWS credentials found.[/] Run `aws configure` or set AWS_PROFILE.")
         sys.exit(2)

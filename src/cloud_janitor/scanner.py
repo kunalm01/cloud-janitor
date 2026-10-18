@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 
 import boto3
@@ -36,21 +36,38 @@ class ScanResult:
         return round(sum(f.monthly_cost for f in self.findings), 2)
 
 
+# Called as `on_progress(region, check_id, findings)`: once when a check starts, with
+# `findings` set to None, and once when it ends, with the number of findings it produced.
+# Calls come from worker threads, so the callback must be thread-safe.
+Progress = Callable[[str, str, "int | None"], None]
+
+
 def _scan_region(
-    session: boto3.session.Session, base: ScanContext, region: str, check_ids: list[str]
+    session: boto3.session.Session,
+    base: ScanContext,
+    region: str,
+    check_ids: list[str],
+    on_progress: Progress | None,
 ) -> ScanResult:
     clients = RegionClients(session, region)
     ctx = replace(base, region=region)
     result = ScanResult()
     for check_id in check_ids:
+        if on_progress:
+            on_progress(region, check_id, None)
+        found = 0
         try:
-            result.findings.extend(CHECKS[check_id](clients, ctx))
+            findings = CHECKS[check_id](clients, ctx)
+            found = len(findings)
+            result.findings.extend(findings)
         except ClientError as exc:
             error = exc.response.get("Error", {})
             message = f"{error.get('Code', 'Error')}: {error.get('Message', str(exc))}"
             result.errors.append(ScanError(check_id, region, message))
         except BotoCoreError as exc:
             result.errors.append(ScanError(check_id, region, str(exc)))
+        if on_progress:
+            on_progress(region, check_id, found)
     return result
 
 
@@ -60,23 +77,24 @@ def scan(
     check_ids: list[str],
     base: ScanContext,
     max_workers: int = 8,
-    on_region_done: Callable[[str], None] | None = None,
+    on_progress: Progress | None = None,
 ) -> ScanResult:
     """Run `check_ids` in every region in parallel and merge the results.
 
     A failing check is recorded as a `ScanError` and the rest of the scan continues, so one
     missing permission never hides every other finding. Findings come back sorted by cost,
-    highest first.
+    highest first. Pass `on_progress` to follow the scan check by check.
     """
     regions = list(regions)
     merged = ScanResult(regions=regions, checks=list(check_ids), context=base)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {r: pool.submit(_scan_region, session, base, r, check_ids) for r in regions}
-        for region, future in futures.items():
+        futures = [
+            pool.submit(_scan_region, session, base, region, check_ids, on_progress)
+            for region in regions
+        ]
+        for future in as_completed(futures):
             part = future.result()
             merged.findings.extend(part.findings)
             merged.errors.extend(part.errors)
-            if on_region_done:
-                on_region_done(region)
     merged.findings.sort(key=lambda f: (-f.monthly_cost, f.region, f.resource_id))
     return merged

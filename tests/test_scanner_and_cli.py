@@ -5,7 +5,7 @@ from botocore.exceptions import ClientError
 from click.testing import CliRunner
 
 from cloud_janitor import checks
-from cloud_janitor.cli import main
+from cloud_janitor.cli import ScanProgress, main
 from cloud_janitor.models import ScanContext
 from cloud_janitor.scanner import scan
 from tests.conftest import REGION
@@ -218,3 +218,59 @@ def test_table_and_markdown_state_the_thresholds(aws, waste):
 @pytest.mark.parametrize("days", ["0", "456"])
 def test_cli_rejects_lookback_outside_cloudwatch_retention(aws, days):
     assert _run("-d", days).exit_code == 2
+
+
+def test_scan_reports_every_check_starting_and_finishing(aws, waste):
+    events = []
+
+    scan(
+        aws,
+        [REGION, "eu-west-1"],
+        ["ebs-unattached", "eip-unassociated"],
+        ScanContext(region=""),
+        on_progress=lambda region, check, found: events.append((region, check, found)),
+    )
+
+    for region in (REGION, "eu-west-1"):
+        for check in ("ebs-unattached", "eip-unassociated"):
+            assert (region, check, None) in events
+    finished = {(r, c): n for r, c, n in events if n is not None}
+    assert finished[(REGION, "ebs-unattached")] == 1
+    assert finished[("eu-west-1", "ebs-unattached")] == 0
+    assert len(finished) == 4
+
+
+class _FakeStatus:
+    def __init__(self):
+        self.text = ""
+
+    def update(self, text):
+        self.text = text
+
+
+def test_progress_line_names_the_running_check_and_counts():
+    status = _FakeStatus()
+    progress = ScanProgress(status, [REGION, "eu-west-1"], ["rds-idle", "nat-idle"])
+
+    progress(REGION, "rds-idle", None)
+    assert "Idle databases" in status.text
+    assert REGION in status.text
+    assert "0/4" in status.text
+
+    progress(REGION, "rds-idle", 2)
+    progress(REGION, "nat-idle", None)
+    progress(REGION, "nat-idle", 1)
+
+    assert "2/4" in status.text
+    assert "1 region left" in status.text
+    assert "3 findings so far" in status.text
+
+
+def test_progress_line_with_one_finding_uses_singular():
+    status = _FakeStatus()
+    progress = ScanProgress(status, [REGION], ["eip-unassociated"])
+
+    progress(REGION, "eip-unassociated", 1)
+
+    assert "1 finding so far" in status.text
+    assert "0 regions left" in status.text

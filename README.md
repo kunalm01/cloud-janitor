@@ -108,7 +108,7 @@ Each check is a short function in [`checks/`](src/cloud_janitor/checks) that pag
 git clone https://github.com/kunalm01/cloud-janitor && cd cloud-janitor
 python -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
-pytest                    # 142 tests against moto and stubbed AWS responses
+pytest                    # 145 tests against moto and stubbed AWS responses
 ruff check . && ruff format --check .
 python scripts/demo.py    # rebuild docs/demo.svg
 ```
