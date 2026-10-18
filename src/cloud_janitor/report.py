@@ -67,6 +67,32 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
+def thresholds(result: ScanResult) -> str:
+    """One line stating the age and lookback limits this scan used."""
+    ctx = result.context
+    if ctx is None:
+        return ""
+    return (
+        f"Idle means no traffic in {ctx.idle_days} days. Snapshots older than "
+        f"{ctx.snapshot_age_days} days, instances stopped {ctx.stopped_days}+ days, "
+        f"uploads older than {ctx.upload_age_days} days."
+    )
+
+
+def _settings(result: ScanResult) -> dict:
+    ctx = result.context
+    if ctx is None:
+        return {}
+    return {
+        "idle_days": ctx.idle_days,
+        "snapshot_age_days": ctx.snapshot_age_days,
+        "stopped_days": ctx.stopped_days,
+        "upload_age_days": ctx.upload_age_days,
+        "regions": result.regions,
+        "checks": result.checks,
+    }
+
+
 def _resource_cell(f: Finding) -> Text:
     """Human name first when there is one, then the type and the AWS id."""
     cell = Text()
@@ -130,6 +156,8 @@ def render_table(result: ScanResult, console: Console) -> None:
     )
     console.print()
     console.print(f"[bold]cloud-janitor[/]  [dim]{scope}[/]")
+    if result.context is not None:
+        console.print(f"[dim]{thresholds(result)}[/]")
     console.print()
 
     if not result.findings and result.errors:
@@ -165,6 +193,7 @@ def render_json(result: ScanResult) -> str:
     return json.dumps(
         {
             "total_monthly_cost": result.total_monthly,
+            "settings": _settings(result),
             "findings": [f.to_dict() for f in result.findings],
             "errors": [vars(e) for e in result.errors],
         },
@@ -191,6 +220,8 @@ def render_markdown(result: ScanResult) -> str:
         f"({_money(result.total_monthly * 12)}/year)** across {len(result.findings)} resources.",
         "",
     ]
+    if result.context is not None:
+        lines += [f"_{thresholds(result)}_", ""]
     if result.findings:
         lines += [
             "| $/month | Type | Resource | Region | Why | Action |",

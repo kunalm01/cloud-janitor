@@ -29,6 +29,7 @@ class ScanResult:
     errors: list[ScanError] = field(default_factory=list)
     regions: list[str] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
+    context: ScanContext | None = None
 
     @property
     def total_monthly(self) -> float:
@@ -68,7 +69,7 @@ def scan(
     highest first.
     """
     regions = list(regions)
-    merged = ScanResult(regions=regions, checks=list(check_ids))
+    merged = ScanResult(regions=regions, checks=list(check_ids), context=base)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {r: pool.submit(_scan_region, session, base, r, check_ids) for r in regions}
         for region, future in futures.items():

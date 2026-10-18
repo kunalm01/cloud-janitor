@@ -26,8 +26,14 @@ ALLOWED_OPERATIONS: dict[str, frozenset[str]] = {
             "DescribeInstances",
             "DescribeAddresses",
             "DescribeNatGateways",
+            "DescribeInstanceTypes",
         }
     ),
+    "rds": frozenset(
+        {"DescribeDBInstances", "DescribeDBSnapshots", "DescribeDBMajorEngineVersions"}
+    ),
+    "pricing": frozenset({"GetProducts"}),
+    "s3": frozenset({"ListBuckets", "GetBucketLocation", "ListMultipartUploads", "ListParts"}),
     "elb": frozenset({"DescribeLoadBalancers"}),
     "elbv2": frozenset({"DescribeLoadBalancers"}),
     "cloudwatch": frozenset({"GetMetricStatistics"}),
@@ -36,10 +42,30 @@ ALLOWED_OPERATIONS: dict[str, frozenset[str]] = {
 # IAM action prefix for each boto3 service name, used to keep iam-policy.json in sync.
 IAM_PREFIX = {
     "ec2": "ec2",
+    "rds": "rds",
+    "pricing": "pricing",
+    "s3": "s3",
     "elb": "elasticloadbalancing",
     "elbv2": "elasticloadbalancing",
     "cloudwatch": "cloudwatch",
 }
+
+# Operations whose IAM action name differs from the API operation name.
+_IAM_ACTION_NAMES = {
+    ("s3", "ListBuckets"): "ListAllMyBuckets",
+    ("s3", "ListMultipartUploads"): "ListBucketMultipartUploads",
+    ("s3", "ListParts"): "ListMultipartUploadParts",
+}
+
+
+def iam_actions() -> set[str]:
+    """IAM actions needed for every allowed operation, e.g. `s3:ListAllMyBuckets`."""
+    return {
+        f"{IAM_PREFIX[service]}:{_IAM_ACTION_NAMES.get((service, op), op)}"
+        for service, ops in ALLOWED_OPERATIONS.items()
+        for op in ops
+    }
+
 
 # Adaptive retries back off on throttling, which large accounts hit when scanning many regions.
 _CLIENT_CONFIG = Config(retries={"mode": "adaptive", "max_attempts": 10})
@@ -80,6 +106,12 @@ class RegionClients:
         if service not in self._cache:
             self._cache[service] = read_only_client(self.session, service, self.region)
         return self._cache[service]
+
+    def pricing(self) -> Any:
+        """The AWS Pricing API client. Pricing is served from us-east-1 for every region."""
+        if "pricing" not in self._cache:
+            self._cache["pricing"] = read_only_client(self.session, "pricing", "us-east-1")
+        return self._cache["pricing"]
 
 
 def paginate(client: Any, operation: str, key: str, **kwargs: Any) -> Iterator[dict[str, Any]]:

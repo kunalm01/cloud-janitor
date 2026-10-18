@@ -186,3 +186,35 @@ def test_cli_partial_failure_does_not_claim_a_clean_account(aws, monkeypatch):
 @pytest.mark.parametrize("args", [["--idle-days", "0"], ["--fail-over", "-1"]])
 def test_cli_rejects_invalid_thresholds(aws, args):
     assert _run(*args).exit_code == 2
+
+
+def test_cli_lookback_window_is_configurable(aws, waste):
+    payload = json.loads(_run("-d", "60", "--upload-age", "14", "-f", "json").output)
+
+    assert payload["settings"]["idle_days"] == 60
+    assert payload["settings"]["upload_age_days"] == 14
+    assert payload["settings"]["regions"] == [REGION]
+
+
+def test_cli_lookback_reaches_the_idle_checks(aws, ec2):
+    vpc = ec2.create_vpc(CidrBlock="10.0.0.0/16")["Vpc"]["VpcId"]
+    subnet = ec2.create_subnet(VpcId=vpc, CidrBlock="10.0.1.0/24")["Subnet"]["SubnetId"]
+    alloc = ec2.allocate_address(Domain="vpc")["AllocationId"]
+    ec2.create_nat_gateway(SubnetId=subnet, AllocationId=alloc)
+
+    payload = json.loads(_run("-c", "nat-idle", "--idle-days", "30", "-f", "json").output)
+
+    assert payload["findings"][0]["reason"] == "Sent no traffic in the last 30 days"
+
+
+def test_table_and_markdown_state_the_thresholds(aws, waste):
+    table = _run("-d", "45").output
+    markdown = _run("-d", "45", "-f", "markdown").output
+
+    assert "Idle means no traffic in 45 days" in table
+    assert "Idle means no traffic in 45 days" in markdown
+
+
+@pytest.mark.parametrize("days", ["0", "456"])
+def test_cli_rejects_lookback_outside_cloudwatch_retention(aws, days):
+    assert _run("-d", days).exit_code == 2

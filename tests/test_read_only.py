@@ -8,9 +8,9 @@ import pytest
 from cloud_janitor import checks
 from cloud_janitor.aws import (
     ALLOWED_OPERATIONS,
-    IAM_PREFIX,
     ReadOnlyViolation,
     enabled_regions,
+    iam_actions,
 )
 from cloud_janitor.models import ScanContext
 from cloud_janitor.scanner import scan
@@ -47,8 +47,8 @@ def test_blocked_delete_leaves_the_resource_in_place(aws, ec2, clients):
 
 
 def test_services_outside_the_allowlist_cannot_be_used(clients):
-    with pytest.raises(ReadOnlyViolation, match="does not use the s3 API"):
-        clients("s3")
+    with pytest.raises(ReadOnlyViolation, match="does not use the sqs API"):
+        clients("sqs")
 
 
 def test_scanner_does_not_swallow_a_violation(aws, monkeypatch):
@@ -76,6 +76,20 @@ def test_full_scan_calls_exactly_the_allowlisted_operations(aws, ec2, ami_id):
         SubnetId=subnets[0], AllocationId=ec2.allocate_address(Domain="vpc")["AllocationId"]
     )
     aws.client("elbv2", region_name=REGION).create_load_balancer(Name="lb-a", Subnets=subnets)
+    aws.client("rds", region_name=REGION).create_db_instance(
+        DBInstanceIdentifier="idle-db",
+        DBInstanceClass="db.t3.micro",
+        Engine="postgres",
+        AllocatedStorage=20,
+        MasterUsername="admin",
+        MasterUserPassword="not-a-real-password",
+    )
+    s3 = aws.client("s3", region_name=REGION)
+    s3.create_bucket(Bucket="uploads-bucket")
+    upload = s3.create_multipart_upload(Bucket="uploads-bucket", Key="big.bin")["UploadId"]
+    s3.upload_part(
+        Bucket="uploads-bucket", Key="big.bin", UploadId=upload, PartNumber=1, Body=b"x" * 1024
+    )
 
     called: set[tuple[str, str]] = set()
 
@@ -86,14 +100,15 @@ def test_full_scan_calls_exactly_the_allowlisted_operations(aws, ec2, ami_id):
     enabled_regions(aws)
     scan(aws, [REGION], list(checks.CHECKS), ScanContext(region=""))
 
+    # moto has no lifecycle API, and instance types are only looked up for an RDS version
+    # near end of support. tests/test_catalog.py exercises both against stubbed responses.
+    covered_elsewhere = {("rds", "DescribeDBMajorEngineVersions"), ("ec2", "DescribeInstanceTypes")}
     allowed = {(s, op) for s, ops in ALLOWED_OPERATIONS.items() for op in ops}
-    assert called == allowed
+    assert called == allowed - covered_elsewhere
 
 
 def test_iam_policy_matches_the_allowlist_exactly():
     statements = json.loads(POLICY.read_text())["Statement"]
     granted = {action for s in statements if s["Effect"] == "Allow" for action in s["Action"]}
-    expected = {f"{IAM_PREFIX[s]}:{op}" for s, ops in ALLOWED_OPERATIONS.items() for op in ops}
-
-    assert granted == expected
+    assert granted == iam_actions()
     assert all(s["Effect"] == "Allow" for s in statements)

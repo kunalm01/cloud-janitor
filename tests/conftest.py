@@ -2,6 +2,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
+from cloud_janitor import catalog
 from cloud_janitor.aws import RegionClients
 from cloud_janitor.models import ScanContext
 
@@ -19,6 +20,29 @@ def aws_env(monkeypatch):
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("AWS_PROFILE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def fresh_catalog():
+    """Each test starts with an empty lookup cache."""
+    catalog._cache.clear()
+    yield
+    catalog._cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def lifecycle(monkeypatch):
+    """moto does not implement DescribeDBMajorEngineVersions, so support dates are faked.
+
+    Tests add entries with `lifecycle[(engine, major)] = {phase: (start, end)}`. Versions with
+    no entry have no published lifecycle. tests/test_catalog.py overrides this fixture to test
+    the real lookup against stubbed AWS responses.
+    """
+    dates: dict = {}
+    monkeypatch.setattr(
+        catalog, "support_lifecycle", lambda _clients, engine, major: dates.get((engine, major), {})
+    )
+    return dates
 
 
 @pytest.fixture

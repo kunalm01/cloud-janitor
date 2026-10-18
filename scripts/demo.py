@@ -3,6 +3,11 @@
 The account is built in memory with moto, so this needs no credentials and touches nothing
 real. The scan clock is moved forward so age-based checks have something to report.
 
+moto does not implement two read APIs, so the demo stands in for them: RDS engine support
+dates use AWS's published MySQL 8.0 dates, and RDS prices fall back to the built-in estimate
+as they would for a caller without pricing:GetProducts. S3 uploads are left out because moto
+stamps every upload with a fixed date from 2010.
+
     pip install -e '.[dev]'
     python scripts/demo.py
 """
@@ -11,7 +16,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
@@ -22,6 +27,7 @@ import boto3  # noqa: E402
 from moto import mock_aws  # noqa: E402
 from rich.console import Console  # noqa: E402
 
+from cloud_janitor import catalog  # noqa: E402
 from cloud_janitor.checks import CHECKS  # noqa: E402
 from cloud_janitor.models import ScanContext  # noqa: E402
 from cloud_janitor.report import render_table  # noqa: E402
@@ -30,6 +36,17 @@ from cloud_janitor.scanner import scan  # noqa: E402
 OUT = Path(__file__).resolve().parent.parent / "docs" / "demo.svg"
 REGIONS = ["us-east-1", "eu-west-1"]
 SNAPSHOT_NOTE = "pre-migration backup"
+SKIPPED_CHECKS = {"s3-incomplete-uploads"}
+MYSQL_80_SUPPORT = {
+    "open-source-rds-standard-support": (
+        datetime(2018, 10, 23, tzinfo=timezone.utc),
+        datetime(2026, 7, 31, tzinfo=timezone.utc),
+    ),
+    "open-source-rds-extended-support": (
+        datetime(2026, 8, 1, tzinfo=timezone.utc),
+        datetime(2029, 7, 31, tzinfo=timezone.utc),
+    ),
+}
 
 
 def _tags(resource_type: str, name: str) -> list[dict]:
@@ -120,6 +137,51 @@ def build_account(session: boto3.session.Session) -> None:
         AvailabilityZones=["us-east-1a"],
     )
 
+    rds = session.client("rds", region_name="us-east-1")
+    login = {"MasterUsername": "admin", "MasterUserPassword": "demo-password-only"}
+
+    # The main database, still on MySQL 8.0 after standard support ended.
+    rds.create_db_instance(
+        DBInstanceIdentifier="orders-db",
+        DBInstanceClass="db.r6g.xlarge",
+        Engine="mysql",
+        EngineVersion="8.0.40",
+        AllocatedStorage=500,
+        StorageType="gp3",
+        **login,
+    )
+    # A reporting replica nobody has connected to since the dashboards moved.
+    rds.create_db_instance(
+        DBInstanceIdentifier="analytics-replica",
+        DBInstanceClass="db.m6g.large",
+        Engine="postgres",
+        EngineVersion="16.4",
+        AllocatedStorage=200,
+        StorageType="gp3",
+        **login,
+    )
+    # A QA database stopped between test cycles.
+    rds.create_db_instance(
+        DBInstanceIdentifier="qa-db",
+        DBInstanceClass="db.t3.medium",
+        Engine="mariadb",
+        EngineVersion="10.11.8",
+        AllocatedStorage=300,
+        StorageType="gp2",
+        **login,
+    )
+    rds.stop_db_instance(DBInstanceIdentifier="qa-db")
+    # A final snapshot kept after the old CMS database was deleted.
+    rds.create_db_instance(
+        DBInstanceIdentifier="cms-legacy",
+        DBInstanceClass="db.t3.large",
+        Engine="postgres",
+        AllocatedStorage=400,
+        **login,
+    )
+    rds.create_db_snapshot(DBInstanceIdentifier="cms-legacy", DBSnapshotIdentifier="cms-final")
+    rds.delete_db_instance(DBInstanceIdentifier="cms-legacy", SkipFinalSnapshot=True)
+
 
 def only_demo_snapshots(findings, session):
     """Drop snapshots that moto pre-creates for its sample AMIs, keeping only ours."""
@@ -137,13 +199,31 @@ def main() -> None:
         build_account(session)
         base = ScanContext(region="")
         base = replace(base, now=base.now + timedelta(days=210))
-        result = scan(session, REGIONS, list(CHECKS), base)
+        # The main database is busy, so it must not look idle.
+        session.client("cloudwatch", region_name="us-east-1").put_metric_data(
+            Namespace="AWS/RDS",
+            MetricData=[
+                {
+                    "MetricName": "DatabaseConnections",
+                    "Dimensions": [{"Name": "DBInstanceIdentifier", "Value": "orders-db"}],
+                    "Timestamp": base.now - timedelta(days=1),
+                    "Value": 42.0,
+                }
+            ],
+        )
+        catalog.support_lifecycle = lambda _clients, engine, major: (
+            MYSQL_80_SUPPORT if (engine, major) == ("mysql", "8.0") else {}
+        )
+        checks = [c for c in CHECKS if c not in SKIPPED_CHECKS]
+        result = scan(session, REGIONS, checks, base)
         result.findings = only_demo_snapshots(result.findings, session)
 
     console = Console(
         record=True, width=132, force_terminal=True, color_system="truecolor", highlight=False
     )
-    console.print("[bold green]$[/] cloud-janitor --region us-east-1 --region eu-west-1")
+    console.print(
+        "[bold green]$[/] cloud-janitor -r us-east-1 -r eu-west-1 --exclude s3-incomplete-uploads"
+    )
     render_table(result, console)
     OUT.parent.mkdir(exist_ok=True)
     console.save_svg(str(OUT), title="cloud-janitor")

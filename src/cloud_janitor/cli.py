@@ -65,21 +65,34 @@ def _list_checks(ctx: click.Context, _param: click.Parameter, value: bool) -> No
     default=180,
     type=click.IntRange(min=0),
     show_default=True,
-    help="Minimum age in days for a snapshot to be flagged.",
+    metavar="DAYS",
+    help="Flag EBS and RDS snapshots older than this.",
 )
 @click.option(
     "--stopped-days",
     default=30,
     type=click.IntRange(min=0),
     show_default=True,
-    help="Minimum days stopped for an instance to be flagged.",
+    metavar="DAYS",
+    help="Flag EC2 instances stopped for longer than this.",
 )
 @click.option(
+    "-d",
     "--idle-days",
     default=7,
-    type=click.IntRange(min=1),
+    type=click.IntRange(min=1, max=455),
     show_default=True,
-    help="Days of zero traffic before a NAT gateway or load balancer is flagged.",
+    metavar="DAYS",
+    help="Lookback window for idle checks: a NAT gateway, load balancer or database with no "
+    "traffic in this many days is idle. Use 30 or 60 for a stricter test (max 455).",
+)
+@click.option(
+    "--upload-age",
+    default=7,
+    type=click.IntRange(min=0),
+    show_default=True,
+    metavar="DAYS",
+    help="Flag S3 multipart uploads started more than this long ago.",
 )
 @click.option(
     "--fail-over",
@@ -107,6 +120,7 @@ def main(
     snapshot_age,
     stopped_days,
     idle_days,
+    upload_age,
     fail_over,
 ):
     """Find AWS resources you are paying for but not using.
@@ -136,6 +150,7 @@ def main(
             snapshot_age_days=snapshot_age,
             stopped_days=stopped_days,
             idle_days=idle_days,
+            upload_age_days=upload_age,
         )
         with err.status(f"Scanning {len(target_regions)} region(s)...") as status:
             remaining = set(target_regions)

@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from cloud_janitor.aws import RegionClients
-from cloud_janitor.checks import ebs, ec2, elb, network
+from cloud_janitor.checks import ebs, ec2, elb, network, rds, s3
 from cloud_janitor.models import Finding, ScanContext
 
 Check = Callable[[RegionClients, ScanContext], list[Finding]]
@@ -22,6 +22,11 @@ CHECKS: dict[str, Check] = {
     "eip-unassociated": network.unassociated_elastic_ips,
     "nat-idle": network.idle_nat_gateways,
     "elb-idle": elb.idle_load_balancers,
+    "rds-idle": rds.idle_instances,
+    "rds-stopped": rds.stopped_instances,
+    "rds-extended-support": rds.extended_support,
+    "rds-snapshot-orphaned": rds.orphaned_snapshots,
+    "s3-incomplete-uploads": s3.incomplete_uploads,
 }
 
 DESCRIPTIONS: dict[str, str] = {
@@ -32,6 +37,11 @@ DESCRIPTIONS: dict[str, str] = {
     "eip-unassociated": "Elastic IPs not associated with anything",
     "nat-idle": "NAT gateways that sent no traffic",
     "elb-idle": "Load balancers that received no traffic",
+    "rds-idle": "RDS instances with no connections",
+    "rds-stopped": "Stopped RDS instances that still pay for storage",
+    "rds-extended-support": "RDS versions past or near the end of standard support",
+    "rds-snapshot-orphaned": "Old manual RDS snapshots of deleted databases",
+    "s3-incomplete-uploads": "Multipart uploads that were never finished",
 }
 
 # Short plural names used where findings are grouped, such as the report's cost breakdown.
@@ -43,4 +53,9 @@ LABELS: dict[str, str] = {
     "eip-unassociated": "Unused Elastic IPs",
     "nat-idle": "Idle NAT gateways",
     "elb-idle": "Idle load balancers",
+    "rds-idle": "Idle databases",
+    "rds-stopped": "Stopped databases",
+    "rds-extended-support": "RDS extended support",
+    "rds-snapshot-orphaned": "Orphaned DB snapshots",
+    "s3-incomplete-uploads": "Unfinished S3 uploads",
 }

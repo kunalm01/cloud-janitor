@@ -41,6 +41,7 @@ class ScanContext:
     snapshot_age_days: int = 180
     stopped_days: int = 30
     idle_days: int = 7
+    upload_age_days: int = 7
 
 
 def name_tag(tags: list[dict[str, str]] | None) -> str:
